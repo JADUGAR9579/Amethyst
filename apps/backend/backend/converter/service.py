@@ -1059,6 +1059,44 @@ class ConverterService:
         dest_path.write_text(extracted, encoding="utf-8")
         return dest_path
 
+    def _build_video_scale_filter(self, options: dict[str, Any]) -> str | None:
+        """Build an FFmpeg -vf filter for aspect_ratio and resolution options."""
+        ratio = str(options.get("aspect_ratio") or "original").lower()
+        res = str(options.get("resolution") or "source").lower()
+
+        height_map = {"1080p": 1080, "720p": 720, "480p": 480}
+        ratio_map = {
+            "16:9": (16, 9),
+            "9:16": (9, 16),
+            "1:1": (1, 1),
+            "4:5": (4, 5),
+            "4:3": (4, 3),
+        }
+
+        target_h = height_map.get(res)
+        dims = ratio_map.get(ratio)
+
+        if dims and target_h:
+            rw, rh = dims
+            # Ensure even dimensions for libx264
+            target_w = int(round(target_h * rw / rh / 2) * 2)
+            target_h_even = int(round(target_h / 2) * 2)
+            return (
+                f"scale={target_w}:{target_h_even}:force_original_aspect_ratio=decrease,"
+                f"pad={target_w}:{target_h_even}:(ow-iw)/2:(oh-ih)/2:black"
+            )
+        if dims:
+            rw, rh = dims
+            base_h = 720
+            target_w = int(round(base_h * rw / rh / 2) * 2)
+            return (
+                f"scale={target_w}:{base_h}:force_original_aspect_ratio=decrease,"
+                f"pad={target_w}:{base_h}:(ow-iw)/2:(oh-ih)/2:black"
+            )
+        if target_h:
+            return f"scale=-2:{target_h}"
+        return None
+
     async def _ffmpeg_convert(
         self, source: Path, dest: Path, target: str, options: dict[str, Any],
     ) -> Path:
@@ -1068,18 +1106,32 @@ class ConverterService:
             )
 
         cmd = ["ffmpeg", "-y", "-i", str(source)]
+        vf = self._build_video_scale_filter(options) if target in {"mp4", "webm", "mkv", "mov", "avi"} else None
+        if vf:
+            cmd.extend(["-vf", vf])
+
+        mute = bool(options.get("mute"))
+        bitrate = str(options.get("bitrate") or "192k")
 
         # Specific video codecs
         if target == "mp4":
-            cmd.extend(["-c:v", "libx264", "-preset", "fast", "-crf", "23", "-c:a", "aac"])
+            cmd.extend(["-c:v", "libx264", "-preset", "fast", "-crf", "23"])
+            cmd.extend(["-an"] if mute else ["-c:a", "aac", "-b:a", "128k"])
         elif target == "webm":
-            cmd.extend(["-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0", "-c:a", "libopus"])
+            cmd.extend(["-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0"])
+            cmd.extend(["-an"] if mute else ["-c:a", "libopus"])
+        elif target in {"mkv", "mov", "avi"} and mute:
+            cmd.append("-an")
         elif target == "mp3":
-            cmd.extend(["-vn", "-acodec", "libmp3lame", "-q:a", "2"])
+            cmd.extend(["-vn", "-acodec", "libmp3lame", "-b:a", bitrate])
         elif target == "wav":
-            cmd.extend(["-vn"])
+            cmd.extend(["-vn", "-c:a", "pcm_s16le"])
         elif target == "aac":
-            cmd.extend(["-vn", "-acodec", "aac", "-b:a", "192k"])
+            cmd.extend(["-vn", "-acodec", "aac", "-b:a", bitrate])
+        elif target == "ogg":
+            cmd.extend(["-vn", "-c:a", "libvorbis", "-b:a", bitrate])
+        elif target == "flac":
+            cmd.extend(["-vn", "-c:a", "flac"])
 
         cmd.append(str(dest))
 
@@ -1136,10 +1188,19 @@ class ConverterService:
         dest_path = job_dir / f"{source.stem}.gif"
         fps = int(options.get("fps", 15))
         width = int(options.get("width", 480))
+        ratio = str(options.get("aspect_ratio") or "original").lower()
+        ratio_map = {"16:9": (16, 9), "9:16": (9, 16), "1:1": (1, 1), "4:5": (4, 5)}
+
+        if ratio in ratio_map:
+            rw, rh = ratio_map[ratio]
+            h = int(round(width * rh / rw / 2) * 2)
+            scale_expr = f"scale={width}:{h}:force_original_aspect_ratio=decrease,pad={width}:{h}:(ow-iw)/2:(oh-ih)/2:black"
+        else:
+            scale_expr = f"scale={width}:-1:flags=lanczos"
 
         # Using palettegen + paletteuse filter
         filter_str = (
-            f"fps={fps},scale={width}:-1:flags=lanczos,split[s0][s1];"
+            f"fps={fps},{scale_expr},split[s0][s1];"
             f"[s0]palettegen[p];[s1][p]paletteuse"
         )
         cmd = ["ffmpeg", "-y", "-i", str(source), "-vf", filter_str, str(dest_path)]
@@ -1163,14 +1224,18 @@ class ConverterService:
 
         probe = _probe_media(source)
         has_audio = probe.get("has_audio", True)
+        mute = bool(options.get("mute"))
+        vf = self._build_video_scale_filter(options)
 
         cmd = [
             "ffmpeg", "-y", "-i", str(source),
             "-sn",  # strip subtitles so unsupported subtitles do not break MP4 container
-            "-c:v", "libx264", "-crf", crf, "-preset", preset,
         ]
+        if vf:
+            cmd.extend(["-vf", vf])
+        cmd.extend(["-c:v", "libx264", "-crf", crf, "-preset", preset])
 
-        if has_audio:
+        if has_audio and not mute:
             cmd.extend(["-c:a", "aac", "-b:a", "128k"])
         else:
             cmd.append("-an")
