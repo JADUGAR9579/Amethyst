@@ -430,25 +430,56 @@ export default function VideoToolsTool({ initialTab = '' }) {
             ? 'mp4'
             : targetAudioFmt
 
-  // Compute target frame ratio for Canvas Preview
+  // Compute target output dimensions & aspect ratio for Canvas Preview (mirrors backend FFmpeg filter)
+  const origW = Math.max(1, mediaMeta.width || 1920)
+  const origH = Math.max(1, mediaMeta.height || 1080)
+
   const frameRatio = useMemo(() => {
     if (isVideoMode && aspectRatio !== 'original' && RATIO_DIMS[aspectRatio]) {
       return RATIO_DIMS[aspectRatio]
     }
-    return { w: Math.max(1, mediaMeta.width || 16), h: Math.max(1, mediaMeta.height || 9) }
-  }, [isVideoMode, aspectRatio, mediaMeta])
+    return { w: origW, h: origH }
+  }, [isVideoMode, aspectRatio, origW, origH])
 
-  const origW = Math.max(1, mediaMeta.width || 1920)
-  const origH = Math.max(1, mediaMeta.height || 1080)
-  const targetAspect = frameRatio.w / frameRatio.h
-  const origAspect = origW / origH
-  const useHeightAxis = targetAspect < origAspect
+  const targetDims = useMemo(() => {
+    if (!isVideoMode) return { w: origW, h: origH }
+    const heightMap = { '1080p': 1080, '720p': 720, '480p': 480 }
+    if (activeTab === 'to-gif') {
+      const w = Math.max(2, Math.round(gifWidth / 2) * 2)
+      const h = Math.max(2, Math.round((w * frameRatio.h) / frameRatio.w / 2) * 2)
+      return { w, h }
+    }
+    const targetH = heightMap[resolution]
+    if (targetH) {
+      const h = Math.max(2, Math.round(targetH / 2) * 2)
+      const w = Math.max(2, Math.round((h * frameRatio.w) / frameRatio.h / 2) * 2)
+      return { w, h }
+    }
+    if (aspectRatio !== 'original') {
+      const baseH = 720
+      const w = Math.max(2, Math.round((baseH * frameRatio.w) / frameRatio.h / 2) * 2)
+      return { w, h: baseH }
+    }
+    return { w: origW, h: origH }
+  }, [isVideoMode, activeTab, gifWidth, resolution, aspectRatio, frameRatio, origW, origH])
+
+  const outW = targetDims.w
+  const outH = targetDims.h
+  const useHeightAxis = (outW / outH) < (origW / origH)
+  const resBlurPx =
+    isVideoMode && activeTab !== 'to-gif'
+      ? resolution === '480p'
+        ? 0.75
+        : resolution === '720p'
+          ? 0.35
+          : 0
+      : 0
 
   const activeBadge =
     activeTab === 'to-gif'
       ? `GIF · ${gifFps} FPS · ${gifWidth}px`
       : activeTab === 'compress-video'
-        ? `MP4 · ${compressLevel.toUpperCase()}${aspectRatio !== 'original' ? ` · ${aspectRatio}` : ''}`
+        ? `MP4 · ${compressLevel.toUpperCase()}${aspectRatio !== 'original' ? ` · ${aspectRatio}` : ''}${resolution !== 'source' ? ` · ${resolution}` : ''}`
         : isAudioOutputMode
           ? `${selectedFmt.toUpperCase()}${['mp3', 'aac', 'ogg'].includes(selectedFmt) ? ` · ${audioBitrate}` : ' · Lossless'}`
           : `${selectedFmt.toUpperCase()}${aspectRatio !== 'original' ? ` · ${aspectRatio}` : ''}${resolution !== 'source' ? ` · ${resolution}` : ''}${muteAudio ? ' · Muted' : ''}`
@@ -737,7 +768,7 @@ export default function VideoToolsTool({ initialTab = '' }) {
                   <h2 className="fc-panel-title">Canvas Preview</h2>
                   {!isAudioFile && (
                     <span className="fc-resizer-badge">
-                      {origW} × {origH} px
+                      {outW} × {outH} px
                     </span>
                   )}
                   <span className="fc-resizer-badge is-accent uppercase">{activeBadge}</span>
@@ -820,7 +851,7 @@ export default function VideoToolsTool({ initialTab = '' }) {
                           <div
                             className="relative rounded-md overflow-hidden border-2 border-[var(--fc-accent)] shadow-2xl transition-all duration-200 flex items-center justify-center bg-black"
                             style={{
-                              aspectRatio: `${frameRatio.w} / ${frameRatio.h}`,
+                              aspectRatio: `${outW} / ${outH}`,
                               width: useHeightAxis ? 'auto' : '100%',
                               height: useHeightAxis ? '100%' : 'auto',
                             }}
@@ -830,14 +861,16 @@ export default function VideoToolsTool({ initialTab = '' }) {
                                 controls
                                 muted={muteAudio}
                                 src={filePreview}
-                                className="w-full h-full object-contain"
+                                style={resBlurPx > 0 ? { filter: `blur(${resBlurPx}px)` } : undefined}
+                                className="w-full h-full object-contain transition-[filter] duration-200"
                               />
                             ) : thumbnailUrl ? (
                               <img
                                 src={thumbnailUrl}
                                 alt="Video frame preview"
                                 draggable={false}
-                                className="w-full h-full object-contain select-none"
+                                style={resBlurPx > 0 ? { filter: `blur(${resBlurPx}px)` } : undefined}
+                                className="w-full h-full object-contain select-none transition-[filter] duration-200"
                               />
                             ) : (
                               <div className="flex flex-col items-center gap-2 text-[var(--fc-text-dim)] p-6">
@@ -847,7 +880,7 @@ export default function VideoToolsTool({ initialTab = '' }) {
                             )}
 
                             <span className="absolute top-2 right-2 px-2 py-0.5 rounded bg-[var(--fc-surface-2)]/90 border border-[var(--fc-border)] font-mono text-[11px] text-[var(--fc-text)] pointer-events-none">
-                              {aspectRatio === 'original' ? `${origW}×${origH}` : aspectRatio}
+                              {aspectRatio === 'original' ? `${outW}×${outH}` : `${aspectRatio} · ${outW}×${outH}`}
                             </span>
                           </div>
                         </div>
